@@ -203,6 +203,43 @@ footer{text-align:center;opacity:.8;font-size:12px;margin-top:18px}
       window.scrollTo(0,0);
     });
 
+    async function imageToJpeg(file){
+      // Resize photos before upload: iPhone originals can be very large.
+      let bitmap = null;
+      try {
+        if ("createImageBitmap" in window) bitmap = await createImageBitmap(file);
+      } catch (_) {}
+      let source = bitmap;
+      let revokeUrl = null;
+      if (!source) {
+        source = new Image();
+        revokeUrl = URL.createObjectURL(file);
+        source.src = revokeUrl;
+        await new Promise((resolve, reject) => {
+          source.onload = resolve;
+          source.onerror = reject;
+        });
+      }
+      const width = source.width || source.naturalWidth;
+      const height = source.height || source.naturalHeight;
+      if (!width || !height) throw new Error("Nie można odczytać zdjęcia.");
+      const maxSide = 2000;
+      const scale = Math.min(1, maxSide / Math.max(width, height));
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.round(width * scale));
+      canvas.height = Math.max(1, Math.round(height * scale));
+      const ctx = canvas.getContext("2d", { alpha: false });
+      ctx.fillStyle = "#fff";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
+      if (bitmap && bitmap.close) bitmap.close();
+      if (revokeUrl) URL.revokeObjectURL(revokeUrl);
+      const blob = await new Promise((resolve, reject) =>
+        canvas.toBlob(b => b ? resolve(b) : reject(new Error("Nie udało się zmniejszyć zdjęcia.")), "image/jpeg", 0.82)
+      );
+      return blob;
+    }
+
     async function uploadPhotos(){
       showGallery();
       const input = document.getElementById("photo-file");
@@ -211,23 +248,27 @@ footer{text-align:center;opacity:.8;font-size:12px;margin-top:18px}
       let uploaded = 0, skipped = 0;
       for(let i=0; i<files.length; i++){
         const file = files[i];
-        if(!file.type.startsWith("image/")) { skipped++; continue; }
-        setStatus(`Przesyłanie zdjęcia ${i+1} z ${files.length}…`);
-        const ext = safeName((file.name.split(".").pop() || "jpg").toLowerCase());
-        const path = `${Date.now()}-${crypto.randomUUID()}.${ext}`;
-        const {error} = await sb.storage.from(BUCKET).upload(path, file, {
-          cacheControl: "3600",
-          upsert: false,
-          contentType: file.type || "image/jpeg"
-        });
-        if(error){
+        if(!(file.type.startsWith("image/") || /\.(jpe?g|png|gif|webp|heic|heif|avif)$/i.test(file.name))) { skipped++; continue; }
+        try {
+          setStatus(`Przygotowywanie zdjęcia ${i+1} z ${files.length}…`);
+          const photoBlob = await imageToJpeg(file);
+          setStatus(`Wysyłanie zdjęcia ${i+1} z ${files.length}…`);
+          const path = `${Date.now()}-${(crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2))}.jpg`;
+          const {error} = await sb.storage.from(BUCKET).upload(path, photoBlob, {
+            cacheControl: "3600",
+            upsert: false,
+            contentType: "image/jpeg"
+          });
+          if(error) throw error;
+          uploaded++;
+        } catch(error){
           console.error("Upload failed", error);
-          alert(`Nie udało się dodać zdjęcia „${file.name}”. Sprawdź limit rozmiaru lub uprawnienia Storage.`);
+          alert(`Nie udało się dodać zdjęcia „${file.name}”. ${error && error.message ? error.message : "Spróbuj wybrać zdjęcie ponownie."}`);
           skipped++;
-        } else uploaded++;
+        }
       }
       input.value = "";
-      setStatus(`Dodano: ${uploaded}. Pominięto lub nie udało się dodać: ${skipped}.`);
+      setStatus(`Dodano: ${uploaded}. Nie udało się dodać: ${skipped}.`);
       await loadGallery();
     }
 
